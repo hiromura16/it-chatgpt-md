@@ -91,3 +91,20 @@ class Harness(unittest.TestCase):
         plan[0]["source"] = "パスワード=TEST-GUARD-ONLY"
         with self.assertRaises(ValueError):
             advance(plan, end)
+
+    def test_every_workflow_stops_before_using_unverified_inputs(self):
+        for key in TOOLS:
+            with self.subTest(skill=key):
+                plan = new_plan(key)
+                first = advance(plan, [])
+                self.assertEqual(first[0]["result"], execute(key, TOOLS[key][1])["result"])
+                plan[0]["source"] = "未確認"
+                row = advance(plan, first)[0]
+                self.assertEqual(row["state"], "NEED_SOURCE")
+                self.assertNotIn("result", row)
+                plan[0]["allowed"] = False
+                self.assertEqual(advance(plan, first)[0]["state"], "STOP_SCOPE")
+                plan[0].update(allowed=True, source="資料A@2", input={})
+                self.assertEqual(advance(plan, [])[0]["state"], "INVALID")
+                expected = "STOP" if first[0]["state"] == "HOLD" else "INVALID"
+                self.assertEqual(advance(plan, first)[0]["state"], expected)

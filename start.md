@@ -57,4 +57,13 @@ python -B bundle.py
 
 `.work/marketplace` に配布元 `work-tools` とプラグイン `work-kit` が作られます。Codexの利用環境でローカル配布元の追加が許可されている場合、このフォルダーを配布元として選び `work-kit` を有効にします。コマンド自体は登録・インストールを行いません。配布元がすでにある場合は、別の新しいクローンで作成してください。
 
+Codex CLI で `codex plugin --help` に `marketplace` と `add` がある場合、次の2行で配布元の追加とインストールができます。どちらも利用者のCodex設定を変更します。フォルダーから直接使う場合は実行不要です。
+
+```sh
+codex plugin marketplace add ./.work/marketplace --json
+codex plugin add work-kit@work-tools --json
+```
+
+新しいセッションで利用できるスキルを確認します。ローカル配布元には作成したフォルダーを使うので、移動や削除をすると更新できなくなる場合があります。
+
 [Codex公式のプラグインガイド](https://developers.openai.com/codex/plugins/build/)
