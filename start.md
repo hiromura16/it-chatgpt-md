@@ -64,6 +64,8 @@ codex plugin marketplace add ./.work/marketplace --json
 codex plugin add work-kit@work-tools --json
 ```
 
-新しいセッションで利用できるスキルを確認します。ローカル配布元には作成したフォルダーを使うので、移動や削除をすると更新できなくなる場合があります。
+新しいセッションで利用できるスキルを確認します。たとえば予算の検算は、このリポジトリを開いて直接使うときは `$budget`、プラグインから呼ぶときは `$work-kit:budget` です。各マニュアルは直接使うときの名前で書いています。
+
+ローカル配布元には作成したフォルダーを使うので、移動や削除をすると更新できなくなる場合があります。
 
 [Codex公式のプラグインガイド](https://developers.openai.com/codex/plugins/build/)
