@@ -86,11 +86,57 @@ def lookup(key):
     return TOOLS[key]
 
 
+# 省略を許すのは、残る値だけで独立した部分結果を返せる項目に限る。
+OPTIONAL = {
+    "data-check": {"集計単位"},
+    "dx-trial": {"品質確認済"},
+    "notion-risks": {"基準日"},
+    "test-design": {"空欄の扱い"},
+    "cost-scenario": {"確認工数固定"},
+    "airflow-interval": {"起動"},
+    "airflow-dag": {"必要枠", "空き枠"},
+    "bigquery-cost": {"方式", "TiB単価"},
+    "capacity": {"加速時日増GB", "調達日数"},
+    "admin-import": {"物理行数", "ヘッダー行数"},
+}
+
+# 別形式の入力を既定の例と取り違えないよう、全項目の一致を確認する。
+ALTERNATIVES = {
+    "test-design": [({"規則", "優先規則"}, development.rule_matrix)],
+    "asana-weekly": [({"期間", "期首未完件数", "追加件数", "完了件数", "取消件数",
+                      "再開件数", "転入件数", "転出件数"}, work.weekly_counts)],
+    "admin-import": [({"論理件数", "新規", "更新", "失敗", "排他確認"}, factory.import_totals)],
+    "capacity": [({"朝使用GB", "日中増GB", "夜間削除GB", "警戒GB"}, pipeline.intraday)],
+    "airflow-interval": [({"開始UTC差分", "終了UTC差分", "終了から起動までの分"}, pipeline.relative_daily)],
+    "research-poc": [
+        ({"試行数", "成功数", "成功率下限％", "失敗件数上限未満"}, work.poc_rate),
+        ({"平均ms", "実測p95ms", "p95上限ms"}, work.poc_percentile),
+    ],
+}
+
+
 def process(key, payload):
     _, sample, func = lookup(key)
     validate(payload)
-    if not isinstance(payload, dict) or payload.keys() != sample.keys():
-        raise ValueError("入力項目の不足または過剰です。必要な項目は " + "、".join(sample))
+    if not isinstance(payload, dict):
+        raise ValueError("入力は項目名と値の組を持つJSONオブジェクトにしてください")
+    for fields, handler in ALTERNATIVES.get(key, ()):
+        if payload.keys() == fields:
+            func = handler
+            break
+    else:
+        optional = OPTIONAL.get(key, set())
+        missing = [k for k in sample if k not in payload and k not in optional]
+        extra = len(payload.keys() - sample.keys())
+        if missing or extra:
+            details = []
+            if missing:
+                details.append("不足している項目は " + "、".join(missing))
+            if extra:
+                details.append(f"未定義の項目が{extra}件あります")
+            raise ValueError("。".join(details))
+        if optional:
+            payload = {k:payload.get(k) for k in sample}
     if len(dump(payload).encode()) > LIMIT:
         raise ValueError("整形後の入力が1 MiBを超えました")
     result = func(copy.deepcopy(payload))

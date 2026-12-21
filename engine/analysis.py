@@ -2,6 +2,7 @@
 import re
 from collections import Counter
 from datetime import datetime, timezone, timedelta
+from fractions import Fraction
 from math import isfinite, prod
 from statistics import mean, median
 
@@ -173,31 +174,46 @@ def outliers(d):
 
 
 @operation("data-check", "明細の計上対象フラグで整数値を再集計し報告値との差を検算。重複は削除しない",
-           {"キーと値と対象": [["A", 5, True], ["B", 4, True], ["C", 3, False]], "報告値": 9})
+           {"キーと値と対象": [["A", 5, True], ["B", 4, True], ["C", 3, False]], "報告値": 9, "集計単位": "値合計"})
 def reconcile(d):
     details = list(rows(d["キーと値と対象"], text, number, switch))
     reported = number(d["報告値"])
     check(type(reported) is int and all(type(x) is int for _, x, _ in details))
     ids = Counter(k for k, x, y in details if y)
-    total = sum(x for k, x, y in details if y)
+    unit = d["集計単位"]
+    check(unit in (None, "キー数", "値合計"), "集計単位はキー数または値合計です")
+    total = len(ids) if unit == "キー数" else sum(x for k, x, y in details if y)
     dup = [k for k in ids if ids[k] > 1]
-    return result({"計算値": total, "報告との差": total - reported, "対象行数": sum(ids.values()), "重複候補": dup},
+    return result({"集計単位": unit or "値合計", "計算値": total, "報告との差": total - reported, "対象行数": sum(ids.values()),
+                   "対象キー数": len(ids), "重複候補": dup},
                   "対象期間・除外条件・粒度を原票と確認" if total != reported or dup or not ids else None)
 
 
 @operation("dashboard", "上限超過を警戒する比率指標の一覧を作成。分母ゼロは未算出",
            {"指標と内数と総数と上限％": [["不良", 2, 50, 3], ["保留", 0, 0, 2]]})
 def dashboard(d):
-    cards, missing = [], []
-    for i, (k, a, b, limit) in enumerate(rows(d["指標と内数と総数と上限％"], text, count, count, number), 1):
-        check(0 <= limit <= 100)
+    cards, missing, unset = [], [], []
+    for i, row in enumerate(array(d["指標と内数と総数と上限％"]), 1):
+        check(isinstance(row, list) and 3 <= len(row) <= 5)
+        k, a, b = text(row[0]), count(row[1]), count(row[2])
+        limit = number(row[3]) if len(row)>3 and row[3] is not None else None
+        rule = row[4] if len(row)==5 else "超過"
+        check(rule in ("以上", "超過") and (limit is None or 0 <= limit <= 100))
         pct = rate(a, b)
         if pct is None:
             missing.append(i)
-        state = "未算出" if pct is None else "上限超過" if pct > limit else "上限内"
+            state = "未算出"
+        elif limit is None:
+            unset.append(i)
+            state = "基準未設定"
+        else:
+            actual, threshold = Fraction(a*100, b), Fraction(str(limit))
+            alert = actual >= threshold if rule == "以上" else actual > threshold
+            state = ("警戒" if rule == "以上" else "上限超過") if alert else "上限内"
         cards.append({"指標": k, "分母": b, "割合％": pct, "判定": state})
-    return result({"上段の指標": cards, "未算出行": missing, "下段": "期間別推移と更新時刻を併記"},
-                  "未算出の指標あり。欠測を確認" if missing else None)
+    return result({"上段の指標": cards, "未算出行": missing, "基準未設定行": unset,
+                   "下段": "期間別推移と更新時刻を併記"},
+                  "分母ゼロと判定基準の未設定を別々に確認" if missing or unset else None)
 
 
 def keys(a):
@@ -268,11 +284,14 @@ def review(d):
 @operation("bigquery-cost", "従量課金の単価と1回の課金バイトから月額を概算。無料枠・割引・税は除く",
            {"方式": "従量", "課金バイト": 549755813888, "月回数": 4, "TiB単価": 6.25})
 def cost(d):
-    unit = number(d["TiB単価"])
+    unit = None if d["TiB単価"] is None else number(d["TiB単価"])
     billed = count(d["課金バイト"]) * count(d["月回数"])
-    check(unit >= 0 and d["方式"] in ("容量", "従量"))
+    check((unit is None or unit >= 0) and d["方式"] in ("容量", "従量", None))
     if d["方式"] == "容量":
         return {"_hold": "容量課金は予約・自動拡張と稼働時間、契約単価を別途確認"}
+    if unit is None or d["方式"] is None:
+        return {"月間課金TiB": billed / 2**40,
+                "_hold": "課金方式と従量課金のTiB単価を確認するまで月額は未算出"}
     return {"月間課金TiB": billed / 2**40, "月額概算": billed / 2**40 * unit,
             "注意": "処理バイトと課金バイトを区別。金額の通貨は入力単価と同じ"}
 
