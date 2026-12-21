@@ -1,10 +1,16 @@
-# 困りごとから質問例を選ぶ
+# 困りごとからスキルを選ぶ
 
 [全137件の一覧](../README.md) ｜ [初めての方へ](../start.md) ｜ [障害が起きているとき](../trouble.md)
 
-**いま答えが欲しい問いを1つ選び、リンク先の「1」の枠をコピーしてください。** 会社で認められたChatGPTの新しいチャットに貼り、最初はそのまま架空例で試します。作業はGitLabの画面とChatGPTだけで進められます。
+**表から1件選んで、リンク先の実行例を試します。** 例えば、会議で何を決めたか確認するなら、クローンしたフォルダーでこの1行を実行します。コマンドの入力場所に迷ったら[初めての方へ](../start.md)から始めてください。
 
-|いま困っていること|最初に試す質問例|
+```sh
+python run.py demo brief
+```
+
+「仕様確認」は決定、「一括移行」は合意がないため提案に分かれます。表示が `HOLD` になるのは、未合意の内容が残っているためです。メモに書かれているだけの提案を決定事項に含めていないか確認します。
+
+|いま困っていること|最初に試すスキル|
 |---|---|
 |頼まれたことが曖昧で、着手できない|[依頼元に聞くことを整理する](../manuals/requirements.md)|
 |会議の後で、決まったことを確認したい|[決定と提案を仕分ける](../manuals/brief.md)|
@@ -16,7 +22,7 @@
 
 **自分の内容で試す前に**　[例の差し替え方](../start.md)を確認します。認証情報、個人情報、本番データは入れません。入力許可が不明なら架空例のままにします。誤送信や本来見えない情報の表示に気づいた場合は利用を止め、履歴を消さずに上長と社内の情報セキュリティ窓口へ報告します。
 
-## 似た質問例の使い分け
+## 似たスキルの使い分け
 
 左から順に全部使う必要はありません。必要な答えが出たらそこで終わります。このページ内を探すときは、Windowsなら Ctrl+F、Macなら ⌘F で「見積」「夜勤」「Kafka」などを検索できます。
 
@@ -62,7 +68,7 @@
 |前の対処法が使えるか分からない|[過去事例の探索](../manuals/case-find.md)の後に[稼働版との一致](../manuals/case-version.md)を確認。画面の文言しか分からなければ[エラーから判定条件を追う](../manuals/case-trace.md)|
 |承認や表示がおかしい|申請の停滞は[承認経路](../manuals/admin-workflow.md)、異動後の宛先違いは[組織の適用日](../manuals/admin-effective.md)、表示差は[閲覧範囲](../manuals/admin-access.md)|
 |一括処理が途中で止まった|CSVは[一括取込の照合](../manuals/admin-import.md)、ロボットは[RPA再開条件](../manuals/rpa-restart.md)。補正の前に[影響と戻し方](../manuals/case-repair.md)を整理|
-|再発に備えたい|利用者向けは[FAQ](../manuals/kb-article.md)、保守用は[障害ナレッジ](../manuals/notion-knowledge.md)、次回の調べ方は[質問例の作成](../manuals/desk-author.md)と[評価](../manuals/skill-eval.md)|
+|再発に備えたい|利用者向けは[FAQ](../manuals/kb-article.md)、保守用は[障害ナレッジ](../manuals/notion-knowledge.md)、次回の調べ方は[スキルの作成](../manuals/desk-author.md)と[評価](../manuals/skill-eval.md)|
 
 ### 工場・製造実行システム（MES）・基幹システム（ERP）
 
@@ -87,9 +93,9 @@
 
 ### リバースエンジニアリング・既存ソースの読解
 
-保守を許された資料だけを使います。[全体の呼出関係](../manuals/legacy-map.md)から、分からない箇所に対応する質問例を選びます。
+保守を許された資料だけを使います。[全体の呼出関係](../manuals/legacy-map.md)から、分からない箇所に対応するスキルを選びます。
 
-|読みたい箇所|質問例|
+|読みたい箇所|スキル|
 |---|---|
 |呼び出される実装や更新範囲|[C#の実装先](../manuals/reverse-csharp.md)・[Javaのトランザクション](../manuals/reverse-java.md)・[C++の所有者と寿命](../manuals/reverse-cpp.md)|
 |処理が動き出すタイミング|[Excel VBAのイベント](../manuals/reverse-vba.md)・[JavaScriptの非同期処理](../manuals/reverse-js.md)|
@@ -111,7 +117,7 @@
 
 どこでずれたか分からない場合は、[工場データが3件から1件になる例](../guide.md)を先に読みます。次の表は調査する場所が分かったときに使います。
 
-|どこが気になるか|質問例|
+|どこが気になるか|スキル|
 |---|---|
 |DebeziumでDBの変更を受け取る|[変更と最終状態](../manuals/debezium-events.md)・[削除の数え方](../manuals/debezium-delete.md)・[初期読込と差分](../manuals/debezium-snapshot.md)・[伝播の遅れ](../manuals/debezium-latency.md)|
 |Kafkaでイベントを渡す|[消費の遅れ](../manuals/kafka-lag.md)・[順序の保証範囲](../manuals/kafka-ordering.md)・[再読込の影響](../manuals/kafka-replay.md)・[担当の再割当](../manuals/kafka-rebalance.md)|
@@ -119,20 +125,34 @@
 |レイクハウスに保存する|[層ごとの役割](../manuals/lakehouse-layers.md)・[列や型の変更](../manuals/lakehouse-schema.md)・[保存時点の差](../manuals/lakehouse-snapshot.md)・[履歴の保持期間](../manuals/lakehouse-retention.md)|
 |Airflowで処理を動かす|[対象日](../manuals/airflow-interval.md)・[開始待ち](../manuals/airflow-dag.md)・[再試行の重複](../manuals/airflow-retry.md)・[過去分の再計算](../manuals/airflow-backfill.md)|
 
-## 2つ目の質問例に引き継ぐとき
+## 2つ目のスキルに引き継ぐとき
 
-例として、会議で「見積を取る」と決め、購入は保留になったとします。
+会議で「見積を取る」と決め、購入は保留になったとします。[議事録](../manuals/notion-meeting.md)を元の記録と照合し、[タスク案](../manuals/collaboration-meeting-to-asana.md)に決定した作業だけを渡します。
 
-1. [議事録](../manuals/notion-meeting.md)で決定事項を整理し、元のメモと照合します。
-2. [タスク案](../manuals/collaboration-meeting-to-asana.md)の枠を新しいチャットに貼り、末尾の架空例を次の内容に置き換えます。前の回答を丸ごと渡す必要はありません。
+1. 次のコマンドで入力見本を作ります。同名のファイルを既に使っている場合は、別の名前を決めてこの後のコマンドでも同じ名前を使います。
 
-```text
-今回の依頼（架空の練習）
-元の会議メモ N1 の決定事項は「見積を取る」。購入は保留。
-担当者と期限は記載なし。既存タスクとの重複は未確認。
-見積取得の作業案だけを作成し、登録前の確認事項を挙げてください。
+```sh
+python run.py sample collaboration-meeting-to-asana --out .work/meeting.json
 ```
 
-3. 「購入を進める」がタスクに含まれず、担当・期限・重複の確認が残れば目的を達成しています。ここで止めて、人が内容を確認します。
+2. テキストエディターで `.work/meeting.json` を開き、中身を次の例に置き換えてUTF-8で保存します。ここでは登録済みの項目がないと確認できたため、`登録済` は空の配列にします。まだ調べていない場合は、先に既存タスクと照合してください。
 
-[質問例の一覧に戻る](../README.md)
+```json
+{
+  "会議": "N1",
+  "登録済": [],
+  "項目": [
+    {"ID": "A", "作業": "見積を取る", "担当": "未定", "期限": "未定", "合意": true}
+  ]
+}
+```
+
+3. 次の1行を実行します。
+
+```sh
+python run.py run collaboration-meeting-to-asana .work/meeting.json
+```
+
+`保留` に A が入り、`起票案` は空になります。担当と期限を決めて再実行すると、見積取得だけが起票案に入ります。練習では担当を「甲」、期限を「2026-05-01」にして試してください。Asanaへの登録や通知は行いません。
+
+[仕事をつなぐ進め方](routes.md) ｜ [スキルの一覧に戻る](../README.md)

@@ -1,0 +1,5 @@
+id,source,version,allowed,encoding,path
+N1,notion,1.2,yes,utf-8-sig,case.md
+F1,files,2.0,yes,utf-8-sig,transfer.md
+D1,dev,2.1,yes,utf-8-sig,Import.cs
+F2,files,unknown,no,utf-8-sig,excluded.txt
