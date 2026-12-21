@@ -29,16 +29,16 @@ def validate(value, example):
               "各値は前後の空白・改行なしの500文字以内で指定してください")
 
 
-def tool(name, desc, **sample):
+def tool(name, desc, *, validator=validate, **sample):
     def register(fn):
         def run(d):
-            validate(d, sample)
+            validator(d, sample)
             for k, value in d.items():
                 if type(value) is str:
                     check(value, f"{k}は必須です")
                 if isinstance(value, list) and isinstance(sample[k][0], dict):
                     check(value, f"{k}の行を指定してください")
-                    if "ID" in sample[k][0]:
+                    if "ID" in sample[k][0] and name != "relations":
                         unique([row["ID"] for row in value])
             return fn(d)
         TOOLS["notion-" + name] = (desc, sample, run)
@@ -121,11 +121,14 @@ def views(d):
             "完了除外件数": len(rows) - len(pending), "条件": "未完了かつ期限あり、期限の昇順。空欄は別ビュー。権限は変化しない"}
 
 
-@tool("relations", "親子を一対多で集計し、未設定・参照先なし・子のない親を検出",
+@tool("relations", "親子の関連延べ件数と子の実数を分け、未設定・参照先なし・子のない親を検出",
       親ID=["P1", "P2"], 子=[{"ID": "C1", "親": "P1"}, {"ID": "C2", "親": "P1"}, {"ID": "C3", "親": ""}])
 def relations(d):
     unique(d["親ID"])
     counts = dict.fromkeys(filter(known, d["親ID"]), 0)
+    unique([(r["ID"],r["親"]) for r in d["子"]])
+    children = {r["ID"] for r in d["子"]}
+    check(all(known(child) for child in children), "子の識別子を確認してください")
     blank, dangling = [], []
     for row in d["子"]:
         parent = row["親"]
@@ -135,8 +138,9 @@ def relations(d):
             blank.append(row["ID"])
         else:
             dangling.append(row["ID"])
-    return hold({"件数": counts, "未設定": blank, "参照先なし": dangling, "子の総数": len(d["子"]),
-                 "関連案": "子→親は1件。親側で子IDの件数をロールアップ"},
+    return hold({"件数": counts, "未設定": blank, "参照先なし": dangling, "子の総数": len(children),
+                 "関連延べ件数": sum(counts.values()),
+                 "関連案": "親ごとの子IDを数え、全体の実数は子IDを一意に数える"},
                 blank or dangling or len(counts) != len(d["親ID"]), "親未設定や不明な参照を解消するまで集計の確定を保留")
 
 
@@ -494,16 +498,35 @@ def research(d):
                 gaps, "未解決の問いは正本を確認")
 
 
+def validate_risks(d, sample):
+    check(type(d) is dict and d.keys() == sample.keys(), "基準日と案件を確認してください")
+    if d["基準日"] is not None:
+        validate(d["基準日"], sample["基準日"])
+    check(type(d["案件"]) is list and len(d["案件"]) <= 2000, "案件は2000件以内の配列にしてください")
+    fields = dict(sample["案件"][0], 兆候="")
+    for row in d["案件"]:
+        check(type(row) is dict and {"ID", "発生済"} <= row.keys(), "案件のIDと発生済は必須です")
+        check(row.keys() <= fields.keys(), "案件に未定義の項目があります")
+        for key, value in row.items():
+            validate(value, fields[key])
+
+
 @tool("risks", "発生済みの問題と将来のリスクを分け、次回確認を過ぎた案件と対応漏れを抽出",
+      validator=validate_risks,
       基準日="2026-04-01", 案件=[{"ID": "R1", "発生済": False, "影響": "出荷遅延", "予防": "残数確認",
                              "発動条件": "残数ゼロ", "対応": "担当へ相談", "次回確認": "2026-03-31"}])
 def risks(d):
-    day(d["基準日"])
+    base = d["基準日"]
+    if base is not None:
+        day(base)
     result = {"問題": [], "リスク": [], "本日までに確認": [], "不足欄": {}}
-    for r in sorted(d["案件"], key=lambda r: r["次回確認"]):
+    for row in sorted(d["案件"], key=lambda r: r.get("次回確認", "")):
+        r = row.copy()
+        for field in ("影響", "予防", "発動条件", "対応", "次回確認"):
+            r.setdefault(field, "")
         if r["次回確認"]:
             day(r["次回確認"])
-            if r["次回確認"] <= d["基準日"]:
+            if base is not None and r["次回確認"] <= base:
                 result["本日までに確認"].append(r["ID"])
         issue = r["発生済"]
         result["問題" if issue else "リスク"].append(r)
@@ -511,6 +534,9 @@ def risks(d):
         gaps = [k for k in fields if not known(r[k])]
         if gaps:
             result["不足欄"][r["ID"]] = gaps
+    if base is None:
+        result["期限判定"] = "保留"
+        return hold(result, True, "基準日が未設定のため期限判定を保留。案件別の不足欄を確認")
     return hold(result, result["不足欄"], "対応と確認予定を補完")
 
 

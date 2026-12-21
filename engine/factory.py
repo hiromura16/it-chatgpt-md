@@ -6,6 +6,7 @@ from functools import wraps
 from graphlib import CycleError, TopologicalSorter
 
 from .analysis import timestamp
+from . import known_id
 
 TOOLS = {}
 
@@ -119,9 +120,9 @@ def oee(負荷分, 稼働分, 理想秒, 総数, 良品):
                   undefined or 理想秒*総数 > 稼働分*60, '分母ゼロまたは性能超過。計画停止、理想周期と個取り数を確認')
 
 
-@register('factory-yield', '個体・試行番号・判定（合格／不合格／未判定）で初回と最終を比較',
+@register('factory-yield', '個体・試行番号・判定（合格／不合格／未判定／再検予定）で初回と最終を比較',
           dict(検査=[['A',1,'合格'],['B',2,'合格'],['B',1,'不合格']]),
-          検査=rows(label,positive,choice('合格','不合格','未判定')))
+          検査=rows(label,positive,choice('合格','不合格','未判定','再検予定')))
 def yields(検査):
     history = defaultdict(dict)
     for key, seq, state in 検査:
@@ -131,14 +132,20 @@ def yields(検査):
     gaps = [k for k, s in history.items() if max(s) != len(s)]
     if gaps:
         return {'欠番個体':gaps, '_hold':'初回からの試行履歴に欠番があります'}
-    report = {'個体数':len(history), '検査件数':len(検査)}
+    planned = [(k,n) for k,s in history.items() for n,state in s.items() if state == '再検予定']
+    require(all(n > 1 and n == max(history[k]) for k,n in planned),
+            '再検予定は検査済みの個体に対し、次の試行番号で一度だけ指定してください')
+    report = {'個体数':len(history), '検査件数':len(検査)-len(planned)}
+    if planned:
+        report['再検予定個体'] = [k for k,_ in planned]
     pending = 0
     for key, first in (('初回合格率',True), ('最終良品率',False)):
         counts = Counter(s[1 if first else max(s)] for s in history.values())
-        report[key+'の未判定数'] = counts['未判定']
-        report[key+'％'] = pct(counts['合格'],len(history))
-        pending += counts['未判定']
-    return result(report,pending,'未判定を含む母集団で計算した暫定値。結果の確定を待つ')
+        waiting = counts['未判定'] + counts['再検予定']
+        report[key+'の未判定数'] = waiting
+        report[key+'％'] = None if waiting else pct(counts['合格'],len(history))
+        pending += waiting
+    return result(report,pending,'未判定または再検予定を含む率は未確定。検査済みの結果を確認してください')
 
 
 @register('factory-shift', '固定UTCオフセット（分）で始業時刻を含む業務日へ変換。夏時間は対象外',
@@ -175,20 +182,23 @@ def downtime(枠分, 停止):
 
 
 @register('factory-pareto', '分類・件数・重大フラグで累積比率と重大事象を別集計',
-          dict(不良=[['色むら',9,False],['破損',1,True]]), 不良=rows(label,integer,flag))
+          dict(不良=[['色むら',9,False],['破損',1,True]]), 不良=rows(label,integer,lambda x: None if x is None else flag(x)))
 def pareto(不良):
     counts = Counter()
-    severe = set()
+    severe, unknown = set(), set()
     for kind, count, critical in 不良:
         counts[kind] += count
         if critical and count:
             severe.add(kind)
+        elif critical is None and count:
+            unknown.add(kind)
     total, acc, report = sum(counts.values()), 0, []
     for kind,count in counts.most_common():
         acc += count
         report.append({'分類':kind,'件数':count,'累積％':pct(acc,total)})
-    return result({'集計':report,'重大分類':sorted(severe)}, severe or not total,
-                  '重大事象は件数順位と別に品質担当へ確認' if severe else '合計ゼロで累積比率は未定義')
+    return result({'集計':report,'重大分類':sorted(severe),'重大度未確認':sorted(unknown)},
+                  severe or unknown or not total,
+                  '重大事象と重大度未確認の分類は件数順位と別に品質担当へ確認' if total else '合計ゼロで累積比率は未定義')
 
 
 @register('factory-plan-actual','同一期間・単位で品番別の計画数と実績数を比較',
@@ -328,7 +338,9 @@ def posting(取引, 証跡):
         verified += 1
     return result({'取引': 取引, '取引ID不明': not transaction_known,
                    '確認済み末尾': stages[verified-1] if verified else 'なし',
-                   '未確認': list(stages[verified:]),
+                   '未確認': [s for s in stages if not counted[s] or s in unknown],
+                   '記録なし': [s for s in stages if not counted[s]],
+                   '連続性未確認の記録': [[s, ref] for s, ref in 証跡[verified:]],
                    '記録順': sequence,
                    '証跡ID不明': [s for s in stages if s in unknown],
                    '複数記録': [s for s in stages if counted[s] > 1]},
@@ -477,6 +489,8 @@ def access(許可範囲, 検索対象, 表示):
           dict(現行版='v2',対象者=['A','B'],必須数=2,承認=[['v1','B'],['v2','A']]),
           現行版=label,対象者=rows(label,empty=True),必須数=positive,承認=rows(label,label,empty=True))
 def workflow(現行版, 対象者, 必須数, 承認):
+    require(known_id(現行版) and all(map(known_id,対象者)) and
+            all(known_id(v) and known_id(w) for v,w in 承認), '承認者と申請版の識別子を確認してください')
     counted = Counter(who for version,who in 承認 if version==現行版)
     eligible = set(対象者)
     done = counted.keys() & eligible
@@ -484,20 +498,38 @@ def workflow(現行版, 対象者, 必須数, 承認):
     unknown = counted.keys()-eligible
     duplicate = [who for who,n in counted.items() if n>1]
     return result({'有効承認者':sorted(done),'必要残数':missing,'他版除外件数':len(承認)-sum(counted.values()),
-                   '対象外':sorted(unknown),'重複':duplicate,'定足数不足':len(eligible)<必須数},
+                   '対象外':sorted(unknown),'重複':duplicate,'定足数不足':missing > 0,
+                   '対象者数不足':len(eligible)<必須数},
                   missing or unknown or duplicate,'現行版の経路生成・対象者・代理期間を確認')
+
+
+def import_totals(d):
+    total, added, updated, failed = (integer(d[k]) for k in ('論理件数','新規','更新','失敗'))
+    if not flag(d['排他確認']):
+        return {'_hold':'区分の重なりを確認するまで件数を合算できません', '論理件数':total}
+    return {'論理件数':total, '処理済み件数':added + updated, '失敗件数':failed,
+            '区分計と論理件数の差':added + updated + failed - total,
+            '_hold':'件数集計のみ。実際の反映、重複、欠落は入力と処理結果のキーを照合するまで未確認'}
+
+
+def optional_count(value):
+    return None if value is None else integer(value)
 
 
 @register('admin-import','ヘッダー込みの行数と論理レコードのキー、結果のキー・区分（追加／更新／失敗／保留／除外）を照合',
           dict(物理行数=5,ヘッダー行数=1,入力=['01','02','03'],結果=[['01','追加'],['03','更新']]),
-          物理行数=integer,ヘッダー行数=integer,入力=rows(label),結果=rows(label,choice('追加','更新','失敗','保留','除外'),empty=True))
+          物理行数=optional_count,ヘッダー行数=optional_count,入力=rows(label),結果=rows(label,choice('追加','更新','失敗','保留','除外'),empty=True))
 def imports(物理行数, ヘッダー行数, 入力, 結果):
-    require(物理行数>=ヘッダー行数+len(入力),'物理行数がヘッダーと論理件数の合計を下回っています')
+    if 物理行数 is not None:
+        require(物理行数 >= (ヘッダー行数 or 0) + len(入力), '物理行数がヘッダーと論理件数の合計を下回っています')
+    余り = None if None in (物理行数,ヘッダー行数) else 物理行数-ヘッダー行数-len(入力)
+    require(all(map(known_id,入力)) and all(known_id(k) for k,_ in 結果), '入力・結果のキーに不明値があります')
     source = Counter(入力)
     output = Counter(k for k,_ in 結果)
     statuses = Counter(s for _,s in 結果)
     duplicates = sorted(k for k,n in (source|output).items() if n>1)
-    return result({'物理行余り':物理行数-ヘッダー行数-len(入力),'論理件数':len(入力),'結果内訳':dict(statuses),
+    return result({'物理行余り':余り,'論理件数':len(入力),'結果内訳':dict(statuses),
                    '重複キー':duplicates,'結果なし':sorted((source-output).elements()),'結果過剰':sorted((output-source).elements())},
-                  source!=output or duplicates or statuses['失敗'] or statuses['保留'],
+                  余り is None or source!=output or duplicates or statuses['失敗'] or statuses['保留'],
+                  ('物理行数とヘッダー行数は未照合。' if 余り is None else '') +
                   'キー単位で部分反映を照合し、一括再投入を保留')

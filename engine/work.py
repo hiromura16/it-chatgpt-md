@@ -12,9 +12,13 @@ def unknown(value):
 
 
 def validate(value, sample, key):
+    if key == "品質確認済" and value is None:
+        return
     if type(value) is not type(sample):
         raise ValueError(f"{key} の型を見本に合わせてください")
     if isinstance(sample, dict):
+        if key == "論点" and "影響点" not in value:
+            sample = {k: v for k, v in sample.items() if k != "影響点"}
         if value.keys() != sample.keys():
             raise ValueError(f"{key} の項目を確認してください")
         for name, shape in sample.items():
@@ -213,6 +217,18 @@ def weekly(d):
     return report({"期間": d["期間"], "変更順の種別集計": buckets, "期末未完了": sorted(state),
                    "期首から持越し": sorted(state.intersection(d["期首"])), "期末との差": diff},
                   diff, "差のあるIDの変更順と移動を確認")
+
+
+def weekly_counts(d):
+    """件数で週末残を検算する。移動と再開を新規追加から区別する。"""
+    validate(d, {"期間": "", "期首未完件数": 0, "追加件数": 0, "完了件数": 0,
+                 "取消件数": 0, "再開件数": 0, "転入件数": 0, "転出件数": 0}, "入力")
+    added = d["追加件数"] + d["再開件数"] + d["転入件数"]
+    removed = d["完了件数"] + d["取消件数"] + d["転出件数"]
+    remaining = d["期首未完件数"] + added - removed
+    check(remaining >= 0, "期末未完件数が負になります。増減の重複や集計範囲を確認してください")
+    return report({**d, "増加件数": added, "減少件数": removed, "期末未完件数": remaining},
+                  True, "ID別照合は未確認です。期首・期末の未完IDと変更履歴を突き合わせてください")
 
 
 @tool("asana-workload", "担当別の稼働と見積を分単位で照合し休暇と未見積を区別",
@@ -426,10 +442,16 @@ def interview(d):
                              {"ID": "帳票", "必須": False, "影響点": 3, "確認先": "見本", "根拠あり": False}]})
 def plan(d):
     check(d["論点"], "論点がありません")
-    todo = sorted((r for r in d["論点"] if not r["根拠あり"]), key=lambda r: (r["必須"], r["影響点"]), reverse=True)
+    unscored = [r["ID"] for r in d["論点"] if "影響点" not in r]
+    # 必須・任意の各区分内で、未採点は採点済みの後ろに入力順で仮置きする。
+    todo = sorted((r for r in d["論点"] if not r["根拠あり"]),
+                  key=lambda r: (r["必須"], "影響点" in r, r.get("影響点")), reverse=True)
     blockers = [r["ID"] for r in todo if r["必須"]]
-    return report({"目的": d["目的"], "調査順": [{"論点": r["ID"], "確認先": r["確認先"]} for r in todo],
-                   "判断に必要な未収集項目": blockers}, blockers, "必須項目の根拠を取得するまで判断を保留")
+    out = {"目的": d["目的"], "調査順": [{"論点": r["ID"], "確認先": r["確認先"]} for r in todo],
+           "判断に必要な未収集項目": blockers}
+    if unscored:
+        return report({**out, "未採点": unscored}, True, "調査順は必須優先の仮順です。未採点の影響点と必須項目の根拠を確認してください")
+    return report(out, blockers, "必須項目の根拠を取得するまで判断を保留")
 
 
 @tool("research-poc", "同条件の処理時間を抽出し試行数・最大時間・費用上限に対する未達を算出",
@@ -471,6 +493,34 @@ def trial(d):
     check(d["件数"] > 0 and d["従来分"] > 0, "件数と従来分は正数です")
     total = d["試行作業分"]+d["確認分"]+d["例外分"]
     saved = d["従来分"]-total
+    why = "品質未確認です。試行の品質記録を確認してください" if d["品質確認済"] is None else "効果と品質を確認し試行の継続を判断"
     return report({"試行合計分": total, "短縮分": saved, "1件あたり短縮分": round(saved/d["件数"], 3),
                    "短縮率%": round(100*saved/d["従来分"], 2), "品質確認済": d["品質確認済"]},
-                  saved <= 0 or not d["品質確認済"], "効果と品質を確認し試行の継続を判断")
+                  saved <= 0 or not d["品質確認済"], why)
+
+
+def poc_rate(d):
+    """全試行を分母とし、成功率と失敗件数を独立に照合する。"""
+    validate(d, {"試行数": 0, "成功数": 0, "成功率下限％": 0, "失敗件数上限未満": 0}, "入力")
+    total, success = d["試行数"], d["成功数"]
+    check(total > 0, "試行数は1以上です")
+    check(success <= total, "成功数が試行数を超えています")
+    check(d["成功率下限％"] <= 100, "成功率の下限は100％以下です")
+    check(d["失敗件数上限未満"] > 0, "失敗件数の上限は1以上です")
+    failures = total - success
+    rate_ok = success * 100 >= total * d["成功率下限％"]
+    count_ok = failures < d["失敗件数上限未満"]
+    passed = rate_ok and count_ok
+    return report({**d, "成功率％": success * 100 / total, "失敗件数": failures,
+                   "成功率合格": rate_ok, "失敗件数合格": count_ok, "総合合格": passed},
+                  not passed, "不合格です。成功率は下限以上、失敗件数は上限未満の両方が必要です")
+
+
+def poc_percentile(d):
+    """平均値からp95を推定せず、実測値がある場合だけ上限と比較する。"""
+    measured = d.get("実測p95ms") if isinstance(d, dict) else None
+    validate(d, {"平均ms": 0, "実測p95ms": None if measured is None else 0, "p95上限ms": 0}, "入力")
+    if measured is None:
+        return report({**d, "p95合格": None}, True, "平均値だけでは判定できません。同条件の実測p95を確認してください")
+    passed = measured <= d["p95上限ms"]
+    return report({**d, "p95合格": passed}, not passed, "不合格です。実測p95が上限を超えています")

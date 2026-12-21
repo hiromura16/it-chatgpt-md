@@ -116,10 +116,12 @@ def dag(d):
              "none_failed_min_one_success": states <= {"success", "skipped"} and "success" in states}
     rule = text(d["規則"])
     check(rule in rules, "対応する規則は " + ", ".join(rules))
-    need = max(0, integer(d["必要枠"], 1) - integer(d["空き枠"]))
+    required = None if d["必要枠"] is None else integer(d["必要枠"], 1)
+    available = None if d["空き枠"] is None else integer(d["空き枠"])
+    need = None if None in (required, available) else max(0, required - available)
     return report({"上流条件": rules[rule], "不足枠": need, "成功以外": {k: v for k, v in statuses.items() if v != "success"},
                    "未確認": "同時実行数の上限、スケジューラ、ワーカーの状態"},
-                  not rules[rule] or need, "上流条件と実行枠の両方を確認してください")
+                  not rules[rule] or need is None or need, "上流条件と実行枠の両方を確認してください")
 
 
 @tool("airflow-backfill", "最大1800日の連続日程（両端を含む）から欠損と後続移動集計の検算日を抽出",
@@ -319,8 +321,15 @@ def ordering(d):
             first[p, key, version] = offset
         last[p, key] = version
     split = sorted(k for k, ps in parts.items() if len(ps) > 1)
+    reasons = []
+    if reversed_versions:
+        reasons.append("同一区画で業務版が逆転。後着順で採用せず版の優先規則を確認")
+    if repeated:
+        reasons.append("同じ業務版が再登場。内容と再処理の有無を確認")
+    if split:
+        reasons.append("区画間で順序は比較できません。キーの割当と業務版を照合")
     return report({"版逆転": reversed_versions, "同版": repeated, "複数区画": split},
-                  reversed_versions or repeated or split, "区画間で順序は比較できません。キーの割当と業務版を照合してください")
+                  reasons, "。".join(reasons))
 
 
 @tool("kafka-replay", "単一区画の開始位置以上・終了位置未満で既反映キーと重複候補を集計",
@@ -371,18 +380,37 @@ def rebalance(d):
                   bad or missing, "両群の観測有無、巻き戻りや観測時刻の違いを確認してください")
 
 
+def intraday(d):
+    before = integer(d["朝使用GB"]) + integer(d["日中増GB"])
+    after = before - integer(d["夜間削除GB"])
+    check(after >= 0, "削除量が削除前の使用量を超えています")
+    warning = integer(d["警戒GB"], 1)
+    return {"削除前GB": before, "翌朝GB": after, "警戒超過GB": max(0, before - warning),
+            "警戒値到達": before >= warning,
+            "_hold": "日内の増加後に削除する想定。実測ピークと長期の増加傾向を別途確認してください"}
+
+
 @tool("capacity", "整数GBで警戒値までの日数と調達の余裕を試算（標準と増加加速時）",
       {"使用GB": 600, "日増GB": 10, "加速時日増GB": 20, "警戒GB": 800, "調達日数": 14})
 def capacity(d):
     free = integer(d["警戒GB"], 1) - integer(d["使用GB"])
-    lead = integer(d["調達日数"])
-    normal, fast = (integer(d[k], -10**12) for k in ("日増GB", "加速時日増GB"))
-    check(fast >= normal, "加速時の日増は標準以上で指定してください")
+    lead = None if d["調達日数"] is None else integer(d["調達日数"])
+    normal = integer(d["日増GB"], -10**12)
+    fast = None if d["加速時日増GB"] is None else integer(d["加速時日増GB"], -10**12)
+    check(fast is None or fast >= normal, "加速時の日増は標準以上で指定してください")
     out = {"警戒までの残りGB": free, "前提": "毎日一定量増減。日数は切り上げ。増加なしで警戒未満なら null"}
     for label, rate in (("標準", normal), ("加速時", fast)):
+        if rate is None:
+            continue
         days = 0 if free <= 0 else None if rate <= 0 else (free+rate-1)//rate
         out[label+"到達日数"] = days
-        out[label+"調達余裕日数"] = None if days is None else days-lead
+        out[label+"調達余裕日数"] = None if days is None or lead is None else days-lead
+    if fast is None and normal > 0:
+        days = max(0, (free + 2*normal - 1) // (2*normal))
+        out["仮に日増が2倍の場合"] = {"到達日数":days, "調達余裕日数":None if lead is None else days-lead}
+    if lead is None or fast is None:
+        out["_hold"] = "調達日数と加速時の増加量の不足分、および日内ピークを確認してください"
+        return out
     return report(out, free <= max(0, fast)*lead, "調達期間内に警戒値に達する可能性があります。ピーク使用量を確認してください")
 
 
@@ -485,3 +513,17 @@ def faq(d):
         return {"要確認の手順番号": blocked, "_hold": "対象版、読者権限または確認状況に不一致があるため手順の掲載を保留します"}
     return {"下書き": {"質問": question, "対象版": version, "対象権限": role, "確認手順": steps,
                     "期待と違う場合": f"操作を止め、版と手順番号を{contact}に伝えてください"}}
+
+
+def relative_daily(d):
+    """連続する現地の午前0時が両端。暦日や夏時間規則そのものは推測しない。"""
+    start = integer(d["開始UTC差分"], -720, 840)
+    end = integer(d["終了UTC差分"], -720, 840)
+    delay = d["終了から起動までの分"]
+    minutes = 1440 + start - end
+    check(minutes > 0, "実時間が正になるUTC差を確認してください")
+    return {"区間時間": minutes / 60,
+            "24時間固定時": "重複" if minutes < 1440 else "欠落" if minutes > 1440 else "一致",
+            "ずれ秒": abs(minutes - 1440) * 60,
+            "終了から起動までの秒": None if delay is None else integer(delay, -10**6, 10**6)*60,
+            "_hold": "相対的な区間長のみ。暦日・地域の時差・実行履歴の一致は未確認"}

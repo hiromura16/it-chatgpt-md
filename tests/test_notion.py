@@ -158,6 +158,40 @@ class NotionTests(unittest.TestCase):
         self.assertEqual(r["リスク"], [])
         self.assertEqual(r["本日までに確認"], ["R1"])
 
+    def test_risks_without_base_date(self):
+        rows = [{"ID": "R", "発生済": False, "兆候": "納品遅延の恐れ"},
+                {"ID": "I", "発生済": True, "兆候": "検証機故障"}]
+        r = run("risks", 基準日=None, 案件=deepcopy(rows))
+        self.assertEqual(r["リスク"][0]["兆候"], rows[0]["兆候"])
+        self.assertEqual(r["問題"][0]["ID"], "I")
+        self.assertEqual(r["問題"][0]["影響"], "")
+        self.assertEqual(r["不足欄"], {"R": ["影響", "対応", "次回確認", "予防", "発動条件"],
+                                    "I": ["影響", "対応", "次回確認"]})
+        self.assertIn("基準日", r["_hold"])
+        self.assertIn("保留", r["_hold"])
+        complete = run("risks", 基準日=None)
+        self.assertEqual(complete["本日までに確認"], [])
+        self.assertIn("_hold", complete)
+
+    def test_risk_trigger_and_missing_fields(self):
+        row = {"ID": "S", "発生済": False, "兆候": "現在3個",
+               "発動条件": "予備品が3個未満", "対応": "追加手配を検討"}
+        r = run("risks", 基準日=None, 案件=[row])
+        self.assertEqual(r["リスク"][0]["発動条件"], "予備品が3個未満")
+        self.assertEqual(r["不足欄"]["S"], ["影響", "次回確認", "予防"])
+        r = run("risks", 案件=[{"ID": "S", "発生済": False, "次回確認": "2026-04-01"}])
+        self.assertEqual(r["本日までに確認"], ["S"])
+
+    def test_partial_risk_validation(self):
+        row = {"ID": "R", "発生済": False}
+        for bad in ({"ID": "R"}, {"発生済": True}, dict(row, ID=1), dict(row, ID=""),
+                    dict(row, 発生済=0), dict(row, 兆候=1), dict(row, 未定義=""),
+                    dict(row, 次回確認="2026-02-29")):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                run("risks", 基準日=None, 案件=[bad])
+        with self.assertRaises(ValueError):
+            run("risks", 基準日=None, 案件=[row, row])
+
     def test_spec(self):
         row = dict(TOOLS["notion-spec"][1]["要求"][0], 合意済=False)
         r = run("spec", 要求=[row])

@@ -1,5 +1,6 @@
 """開発・保守のローカル照合。入力のソースは文字列として扱い、実行しない。"""
 import ast
+from . import known_id
 import operator
 import re
 from collections import Counter
@@ -214,7 +215,8 @@ def batch(d):
     graph, times = {}, {}
     for job, start, deps in rows(d['ジョブ'], 3):
         check(text(job) not in graph, 'ジョブ名が重複しています')
-        check(re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', text(start)), '時刻は HH:MM です')
+        if start is not None:
+            check(re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', text(start)), '時刻は HH:MM です')
         graph[job] = names(deps)
         times[job] = start
     missing = sorted({p for deps in graph.values() for p in deps} - graph.keys())
@@ -224,10 +226,14 @@ def batch(d):
         order = list(TopologicalSorter(graph).static_order())
     except CycleError as e:
         return {'循環': e.args[1], '_hold': '依存が循環しています。業務日の関連を確認してください'}
-    return {'依存順の一例': order,
-            '日跨ぎ・同時刻候補': [[p, job] for job, deps in graph.items() for p in deps
-                           if times[job] <= times[p]],
-            '未確認': '業務日、終了時刻、失敗時の再開点。予定だけで先行完了を保証できない。'}
+    missing_times = [k for k, value in times.items() if value is None]
+    output = {'依存順の一例': order,
+              '日跨ぎ・同時刻候補': [[p, job] for job, deps in graph.items() for p in deps
+                                  if times[job] and times[p] and times[job] <= times[p]],
+              '未確認': '業務日、終了時刻、失敗時の再開点。予定だけで先行完了を保証できない。'}
+    if missing_times:
+        output.update(時刻不明=missing_times, _hold='時刻不明の依存先との時系列比較は保留。待機条件を照合してください')
+    return output
 
 
 OPS = {'>': operator.gt, '>=': operator.ge, '<': operator.lt,
@@ -336,16 +342,38 @@ def debug(d):
             '_hold': '差は原因の証明になりません。未観測項目を補い、隔離環境での再現証拠を確認してください'}
 
 
-@tool('test-design', '必須の整数・両端を含む範囲から境界と未入力の試験案を生成', {
-    '要件': 'R-12', '最小': 1, '最大': 100})
+@tool('test-design', '整数の両端を含む範囲から境界と未入力の試験案を生成', {
+    '要件': 'R-12', '最小': 1, '最大': 100, '空欄の扱い': '必須'})
 def test_design(d):
     low, high = integer(d['最小']), integer(d['最大'])
     check(low <= high, '範囲の上下が逆です')
     values = {n+k for n in (low, high) for k in (-1, 0, 1)}
     values.add((low+high)//2)
     cases = [{'入力': v, '期待': '受入' if low <= v <= high else '範囲外で拒否'} for v in sorted(values)]
-    cases.append({'入力': None, '期待': '必須違反で拒否'})
-    return {'要件': text(d['要件']), '試験案': cases, '実施状況': '未実施。エラー表示や副作用は仕様と照合'}
+    blank = d['空欄の扱い']
+    check(blank in (None, '未定', '必須', '任意'), '空欄の扱いは必須・任意・未定です')
+    expectation = {'必須':'必須違反で拒否', '任意':'空欄を許容'}.get(blank, '未定。要件の確認待ち')
+    cases.append({'入力': None, '期待': expectation})
+    result = {'要件': text(d['要件']), '試験案': cases, '実施状況': '未実施。エラー表示や副作用は仕様と照合'}
+    if blank in (None,'未定'):
+        result['_hold'] = '空欄の期待値は仕様担当に確認するまで保留'
+    return result
+
+
+def rule_matrix(d):
+    rules = list(rows(d['規則'], 3))
+    check(len(rules) == 2, '比較する規則を2つ指定してください')
+    outcomes = {text(k):text(v) for k, condition, v in rules}
+    check(len(outcomes) == 2 and all(text(c) for _, c, _ in rules), '異なる規則IDが必要です')
+    priority = d['優先規則']
+    check(priority is None or priority in outcomes, '優先規則は対象IDか null にしてください')
+    both = outcomes[priority] if priority else '未定。競合時の優先規則を確認'
+    if len(set(outcomes.values())) == 1:
+        both = rules[0][2]
+    a,b = outcomes
+    return {'組合せ': [{'該当ID':ids, '期待':expected} for ids,expected in (
+        ([], '通常時の規則を確認'), ([a], outcomes[a]), ([b], outcomes[b]), ([a,b], both))],
+        '_hold': '未確定の期待値を要件担当に確認。試験は未実施'}
 
 
 @tool('release', '項目・対象版・結果・証跡IDを照合。結果は合格、失敗、未実施、適用外', {
@@ -400,18 +428,23 @@ def requirements(d):
 def restart(d):
     records = list(rows(d['記録'], 3))
     count = Counter(text(key) for key, *_ in records)
+    check(all(map(known_id,count)), '処理キーが不明な明細は再開判断できません')
     groups = {'処理済み': [], '未処理候補': [], '結果不明': []}
     for key, local, remote in records:
         states = ('完了', '未処理', '不明')
         check(local in states and remote in states, '記録は完了、未処理、不明のいずれかです')
-        if count[key] > 1 or local != remote or remote == '不明':
+        if count[key] == 1 and remote == '完了':
+            groups['処理済み'].append(key)
+        elif count[key] > 1 or local != remote or remote == '不明':
             if key not in groups['結果不明']:
                 groups['結果不明'].append(key)
         else:
-            groups['処理済み' if remote == '完了' else '未処理候補'].append(key)
-    result = {'照合': groups, 'キー重複': [k for k, n in count.items() if n > 1],
+            groups['未処理候補'].append(key)
+    excluded = sorted({k for k,_,remote in records if remote == '完了'})
+    conflicts = sorted({k for k,local,remote in records if local != remote})
+    result = {'照合': groups, '再送対象外': excluded, '手元と相違': conflicts, 'キー重複': [k for k, n in count.items() if n > 1],
               '再開前確認': '相手側の確定記録と処理中の有無をキー別に確認。重複防止と人の承認が必要'}
-    if groups['結果不明']:
+    if groups['結果不明'] or conflicts:
         result['_hold'] = '重複・不明・不一致のキーがあります。再送を保留してください'
     return result
 

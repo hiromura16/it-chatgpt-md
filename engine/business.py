@@ -4,7 +4,7 @@ import re
 import zipfile
 from pathlib import Path
 import json
-from . import desk, flow
+from . import desk, flow, UNKNOWN_IDS
 
 
 def amounts(d):
@@ -31,20 +31,29 @@ def budget(d):
 
 
 def cost(d):
-    amounts(d)
+    fixed = d.get("確認工数固定")
+    if fixed is not None and type(fixed) is not bool:
+        raise ValueError("確認工数固定は true または false にしてください")
+    amounts({k:v for k,v in d.items() if k != "確認工数固定"})
     if d["利用率％"]>100 or not d["人数"]:
         raise ValueError("利用率は0〜100、人数は1以上にしてください")
-    minutes = (d["一人月削減分"] - d["一人月確認分"]) * d["人数"] * d["月数"]
-    full = minutes * d["時間単価円"]
-    pay = d["支払額円"]
+    factor = d["人数"] * d["月数"]
+    saved, review = (d[k] * factor for k in ("一人月削減分","一人月確認分"))
+    pay, wage = d["支払額円"], d["時間単価円"]
+
     def simulate(rate):
-        return {"利用率％":rate, "純削減分":round(minutes*rate/100,2),
-                "時間価値円":round(full*rate/6000,2),
-                "時間価値と支払の差円":round(full*rate/6000-pay,2)}
+        minutes = (saved * rate - review * (100 if fixed else rate)) / 100
+        value = minutes * wage / 60
+        return {"利用率％":rate, "純削減分":round(minutes,2),
+                "時間価値円":round(value,2), "時間価値と支払の差円":round(value-pay,2)}
+
+    slope = (saved if fixed else saved-review) * wage
+    target = pay*60 + (review*wage if fixed else 0)
     return {"支払額円":pay, "標準":simulate(d["利用率％"]),
             "半分の利用":simulate(d["利用率％"]/2),
-            "支払額に相当する利用率％":round(pay*6000/full,2) if full>0 else "時間短縮なし",
-            "前提":"時間価値は現金削減額に含めない。利用者に比例して確認工数も変動する仮定。"}
+            "支払額に相当する利用率％":round(target*100/slope,2) if slope>0 else "時間短縮なし",
+            "前提":"時間価値は現金削減額に含めない。" + (
+                "確認工数は固定。" if fixed else "利用者に比例して確認工数も変動する仮定。")}
 
 
 def rows(d,key,fields):
@@ -78,17 +87,26 @@ def find(d):
 def version(d):
     if not all(isinstance(d[k],str) and d[k].strip() for k in ["稼働ビルド","配布改訂"]):
         raise ValueError("稼働ビルドと配布改訂の証拠が必要です")
-    unknown = {"不明", "未確認", "不詳", "不明確", "未定", "?", "-", "unknown", "n/a", "null"}
+    unknown = UNKNOWN_IDS
     if any(d[field].strip().lower() in unknown for field in ("稼働ビルド", "配布改訂")):
         raise ValueError("不明なビルド・改訂は照合できません")
-    ok,other=[],[]
-    for row in rows(d,"候補","ID ビルド 改訂"):
-        if (row["ビルド"],row["改訂"])==(d["稼働ビルド"],d["配布改訂"]):
-            ok.append(row["ID"])
-        else:
+    ok, other, pending = [], [], []
+    if not isinstance(d["候補"],list) or not all(isinstance(x,dict) for x in d["候補"]):
+        raise ValueError("候補は資料の配列で指定してください")
+    candidates = [{"ビルド":"不明","改訂":"不明",**x} for x in d["候補"]]
+    for row in rows({"候補":candidates},"候補","ID ビルド 改訂"):
+        if row["ID"].strip().lower() in unknown:
+            raise ValueError("候補の資料IDが必要です")
+        pairs = [(row["ビルド"],d["稼働ビルド"]),(row["改訂"],d["配布改訂"])]
+        known = [(a,b) for a,b in pairs if a.strip().lower() not in unknown]
+        if any(a != b for a,b in known):
             other.append(row)
-    return {"一致":ok,"対象外":other,
-            **({"_hold":"配布記録と候補の対応が一意でない"} if len(ok)!=1 else {})}
+        elif len(known) < 2:
+            pending.append(row["ID"])
+        else:
+            ok.append(row["ID"])
+    return {"一致":ok, "対象外":other, "照合待ち":pending,
+            **({"_hold":"配布記録と候補の対応が一意でないか未確認"} if len(ok)!=1 or pending else {})}
 
 
 def trace(d):
@@ -136,7 +154,7 @@ TOOLS={
 "budget":("税区分と通貨をそろえ、期間中の一括払いと別契約の月額を集計。年額の月額換算は月単価に含めない",
           {"予算円":300000,"初期費円":60000,"一括年額円":0,"月単価円":22000,"数量":1,"月数":12},budget),
 "cost-scenario":("利用率別の純削減時間と支払額を比較。工数は1人1か月あたりの分数",
-                 {"支払額円":324000,"人数":10,"月数":12,"一人月削減分":120,"一人月確認分":30,
+                 {"確認工数固定":False,"支払額円":324000,"人数":10,"月数":12,"一人月削減分":120,"一人月確認分":30,
                    "時間単価円":3000,"利用率％":80},cost),
 "case-find":("許可された資料抜粋を検索し版と行番号を返す",
              {"検索語":"E417","資料":[{"ID":"N1","版":"1.2","本文":"旧事例 E417"},

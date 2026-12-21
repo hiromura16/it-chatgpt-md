@@ -1,6 +1,7 @@
 import copy
 import json
 import unittest
+from engine import work
 from engine.work import TOOLS
 
 
@@ -60,6 +61,42 @@ class TestWork(unittest.TestCase):
         self.assertEqual(run("asana-weekly")["期末未完了"], ["B", "C"])
         self.assertIn("_hold", run("asana-weekly", 期末=["B"]))
 
+    def test_weekly_counts_needs_id_check(self):
+        counts = {"期間": "第2週", "期首未完件数": 10, "追加件数": 5, "完了件数": 6,
+                  "取消件数": 1, "再開件数": 2, "転入件数": 4, "転出件数": 3}
+        result = work.weekly_counts(counts)
+        self.assertEqual(result["増加件数"], 11)
+        self.assertEqual(result["減少件数"], 10)
+        self.assertEqual(result["期末未完件数"], 11)
+        self.assertIn("ID", result["_hold"])
+        self.assertEqual(work.weekly_counts({**counts, "完了件数": 17})["期末未完件数"], 0)
+        for bad in (-1, 1.5, True, None, 18):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                work.weekly_counts({**counts, "完了件数": bad})
+
+    def test_trial_without_quality_evidence(self):
+        result = run("dx-trial", 品質確認済=None, 従来分=60)
+        self.assertEqual(result["試行合計分"], 45)
+        self.assertEqual(result["短縮分"], 15)
+        self.assertIsNone(result["品質確認済"])
+        self.assertIn("品質未確認", result["_hold"])
+        with self.assertRaises(ValueError):
+            run("dx-trial", 品質確認済=0)
+
+    def test_plan_missing_scores(self):
+        base = {"ID": "任意", "必須": False, "根拠あり": False, "確認先": "仕様"}
+        rows = [{**base, "影響点": 10}, {**base, "ID": "地域", "必須": True},
+                {**base, "ID": "互換", "必須": True, "影響点": 0}]
+        result = run("research-plan", 論点=rows)
+        self.assertEqual([r["論点"] for r in result["調査順"]], ["互換", "地域", "任意"])
+        self.assertEqual(result["判断に必要な未収集項目"], ["互換", "地域"])
+        self.assertEqual(result["未採点"], ["地域"])
+        self.assertIn("_hold", run("research-plan", 論点=[base]))
+        self.assertNotIn("未採点", run("research-plan"))
+        for bad in ({**base, "影響点": None}, {**base, "影響点": False}, {"ID": "不足"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run("research-plan", 論点=[bad])
+
     def test_collaboration(self):
         self.assertEqual(len(run("collaboration-meeting-to-asana")["起票案"]), 1)
         self.assertEqual(len(run("collaboration-spec-to-asana")["対応表"]), 2)
@@ -109,6 +146,48 @@ class TestWork(unittest.TestCase):
         self.assertNotIn("_hold", r)
         self.assertIn("_hold", run("research-poc", 最低回数=3))
         self.assertIn("_hold", run("research-poc", 上限ms=479))
+
+    def test_poc_rate_requires_both_conditions(self):
+        data = {"試行数": 100, "成功数": 99, "成功率下限％": 99, "失敗件数上限未満": 1}
+        result = work.poc_rate(data)
+        self.assertEqual(result["成功率％"], 99)
+        self.assertEqual(result["失敗件数"], 1)
+        self.assertTrue(result["成功率合格"])
+        self.assertFalse(result["失敗件数合格"])
+        self.assertFalse(result["総合合格"])
+        self.assertIn("_hold", result)
+        passed = work.poc_rate({**data, "失敗件数上限未満": 2})
+        self.assertTrue(passed["総合合格"])
+        self.assertNotIn("_hold", passed)
+        # 表示用に丸めると99%になる場合も、合否は元の分子と分母で判定する。
+        below = work.poc_rate({**data, "試行数": 9999, "成功数": 9899, "失敗件数上限未満": 101})
+        self.assertTrue(below["失敗件数合格"])
+        self.assertFalse(below["成功率合格"])
+        self.assertFalse(below["総合合格"])
+        self.assertIn("_hold", below)
+
+    def test_poc_percentile_needs_measurement(self):
+        data = {"平均ms": 1000, "実測p95ms": None, "p95上限ms": 2000}
+        result = work.poc_percentile(data)
+        self.assertIsNone(result["p95合格"])
+        self.assertIn("平均", result["_hold"])
+        passed = work.poc_percentile({**data, "実測p95ms": 2000})
+        self.assertTrue(passed["p95合格"])
+        self.assertNotIn("_hold", passed)
+        failed = work.poc_percentile({**data, "実測p95ms": 2001})
+        self.assertFalse(failed["p95合格"])
+        self.assertIn("_hold", failed)
+
+    def test_poc_invalid_values(self):
+        rate = {"試行数": 1, "成功数": 1, "成功率下限％": 100, "失敗件数上限未満": 1}
+        for bad in ({"試行数": 0, "成功数": 0}, {"成功数": 2}, {"成功数": True},
+                    {"成功率下限％": 101}, {"失敗件数上限未満": 0}, {"余分": 1}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                work.poc_rate({**rate, **bad})
+        times = {"平均ms": 3, "実測p95ms": None, "p95上限ms": 5}
+        for bad in ({"平均ms": -1}, {"実測p95ms": False}, {"実測p95ms": "5"}, {"p95上限ms": None}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                work.poc_percentile({**times, **bad})
 
     def test_graph_cycle_does_not_hide_other_ready_tasks(self):
         r = run("asana-dependencies", 作業=[
