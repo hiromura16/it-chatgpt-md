@@ -1,0 +1,14 @@
+{
+  "approved": true,
+  "focus": "receive",
+  "nodes": [
+    {"id":"send","status":"ok","source":"L1","version":"2.0","line":"1"},
+    {"id":"receive","status":"error","source":"L1","version":"2.0","line":"2"},
+    {"id":"posting","status":"unknown","source":"unknown","version":"unknown","line":"unknown"}
+  ],
+  "edges": [
+    {"src":"send","dst":"receive","status":"verified","source":"L1","version":"2.0","line":"2"},
+    {"src":"receive","dst":"posting","status":"mismatch","source":"D1","version":"2.1","line":"2"}
+  ],
+  "attempts":[{"tactic":"search-code","result":"failed"}]
+}

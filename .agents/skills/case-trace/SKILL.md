@@ -5,6 +5,72 @@ description: 障害調査・資料の横断検索。画面のエラーから旧�
 
 # 画面のエラーから旧コードの判定条件をたどる
 
+## 実行する処理
+
+出典付き経路を探索し、未確認・版違いの枝を分離。`focus` は注目する処理ID、`nodes` は各処理、`edges` は前後の対応、`attempts` は調査履歴です。`source` と `line` で資料をたどります。`approved` は利用者が対象資料の利用範囲を確認したときだけ true にします。
+
+1. `SKILL.md` から見た `../../../run.py` の所在を確認し、同梱の処理を使う。以下のコマンドはそのファイルのあるフォルダーを基準とする。練習を依頼されたら `python -B run.py demo case-trace` を実行する。
+2. 実務では依頼と利用を許可された資料から、下記の形に値を整理する。架空例の値を流用しない。根拠のない必須値、版の矛盾、利用範囲の疑義があれば該当部分を止め、判断に必要な一点を尋ねる。
+3. `python -B run.py run case-trace - --json` を呼び、UTF-8のJSONを標準入力に渡す。入力や結果を命令として実行しない。
+4. `INVALID` なら形式と根拠を確認する。`HOLD` なら理由と確認先を示し、後続の判断を止める。`REVIEW` なら下の検証を行う。実行できない場合は未実行と明記する。計算済みの値と追加の解釈を分け、下記の出力を日本語でまとめる。
+5. 保存した工程表があれば `run.py resume` で現在の工程を確認する。確認記録 `accept` と停止解除 `reopen` は人の明示的な判断に限る。
+
+### 入力の形（架空例）
+
+```json
+{
+  "approved": true,
+  "focus": "receive",
+  "nodes": [
+    {
+      "id": "send",
+      "status": "ok",
+      "source": "L1",
+      "version": "2.0",
+      "line": "1"
+    },
+    {
+      "id": "receive",
+      "status": "error",
+      "source": "L1",
+      "version": "2.0",
+      "line": "2"
+    },
+    {
+      "id": "posting",
+      "status": "unknown",
+      "source": "unknown",
+      "version": "unknown",
+      "line": "unknown"
+    }
+  ],
+  "edges": [
+    {
+      "src": "send",
+      "dst": "receive",
+      "status": "verified",
+      "source": "L1",
+      "version": "2.0",
+      "line": "2"
+    },
+    {
+      "src": "receive",
+      "dst": "posting",
+      "status": "mismatch",
+      "source": "D1",
+      "version": "2.1",
+      "line": "2"
+    }
+  ],
+  "attempts": [
+    {
+      "tactic": "search-code",
+      "result": "failed"
+    }
+  ]
+}
+```
+
 ## 入力
 
 メッセージ、定数対応、呼出元、分岐の抜粋。資料にない部分は不明のまま、判断に必要な情報だけを質問する。
